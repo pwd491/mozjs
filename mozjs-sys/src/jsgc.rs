@@ -73,6 +73,13 @@ impl<T: Rootable> RootKind for T {
     const KIND: JS::RootKind = JS::RootKind::Traceable;
 }
 
+#[cfg(all(target_arch = "x86", target_env = "msvc"))]
+pub type RootedTraceFn =
+    unsafe extern "fastcall" fn(this: *mut c_void, _edx: usize, trc: *mut JSTracer, name: *const c_char);
+#[cfg(not(all(target_arch = "x86", target_env = "msvc")))]
+pub type RootedTraceFn =
+    unsafe extern "C" fn(this: *mut c_void, trc: *mut JSTracer, name: *const c_char);
+
 /// A vtable for use in RootedTraceable<T>, which must be present for stack roots using
 /// RootKind::Traceable. The C++ tracing implementation uses a virtual trace function
 /// which is only present for C++ Rooted<T> values that use the Traceable root kind.
@@ -82,7 +89,7 @@ pub struct RootedVFTable {
     pub padding: [usize; 1],
     #[cfg(not(windows))]
     pub padding: [usize; 2],
-    pub trace: unsafe extern "C" fn(this: *mut c_void, trc: *mut JSTracer, name: *const c_char),
+    pub trace: RootedTraceFn,
 }
 
 impl RootedVFTable {
@@ -90,6 +97,12 @@ impl RootedVFTable {
     pub const PADDING: [usize; 1] = [0];
     #[cfg(not(windows))]
     pub const PADDING: [usize; 2] = [0, 0];
+}
+
+unsafe fn rooted_trace_body<T: Rootable>(this: *mut c_void, trc: *mut JSTracer) {
+    let rooted = this as *mut Rooted<T>;
+    let rooted = rooted.as_mut().unwrap();
+    <T as crate::trace::Traceable>::trace(&mut rooted.data, trc);
 }
 
 /// Marker trait that allows any type that implements the [trace::Traceable] trait to be used
@@ -103,10 +116,19 @@ pub trait Rootable: crate::trace::Traceable + Sized {
         trace: <Self as Rootable>::trace,
     };
 
+    #[cfg(all(target_arch = "x86", target_env = "msvc"))]
+    unsafe extern "fastcall" fn trace(
+        this: *mut c_void,
+        _edx: usize,
+        trc: *mut JSTracer,
+        _name: *const c_char,
+    ) {
+        rooted_trace_body::<Self>(this, trc)
+    }
+
+    #[cfg(not(all(target_arch = "x86", target_env = "msvc")))]
     unsafe extern "C" fn trace(this: *mut c_void, trc: *mut JSTracer, _name: *const c_char) {
-        let rooted = this as *mut Rooted<Self>;
-        let rooted = rooted.as_mut().unwrap();
-        <Self as crate::trace::Traceable>::trace(&mut rooted.data, trc);
+        rooted_trace_body::<Self>(this, trc)
     }
 }
 
@@ -452,6 +474,12 @@ impl<T: IntoMutableHandle> From<T> for JS::MutableHandle<T::Target> {
     }
 }
 
+#[cfg(all(target_arch = "x86", target_env = "msvc"))]
+pub type CustomAutoRooterTraceFn =
+    unsafe extern "fastcall" fn(this: *mut c_void, _edx: usize, trc: *mut JSTracer);
+#[cfg(not(all(target_arch = "x86", target_env = "msvc")))]
+pub type CustomAutoRooterTraceFn = unsafe extern "C" fn(this: *mut c_void, trc: *mut JSTracer);
+
 /// Methods for a CustomAutoRooter
 #[repr(C)]
 pub struct CustomAutoRooterVFTable {
@@ -459,7 +487,7 @@ pub struct CustomAutoRooterVFTable {
     pub padding: [usize; 1],
     #[cfg(not(windows))]
     pub padding: [usize; 2],
-    pub trace: unsafe extern "C" fn(this: *mut c_void, trc: *mut JSTracer),
+    pub trace: CustomAutoRooterTraceFn,
 }
 
 impl CustomAutoRooterVFTable {

@@ -77,6 +77,17 @@ unsafe trait CustomAutoTraceable: Sized {
         trace: Self::trace,
     };
 
+    // i686 MSVC: C++ calls the virtual method using `thiscall`
+    // (`this` in ECX, `trc` on the stack, callee cleans up the stack).
+    // `fastcall` with a dummy parameter in EDX provides the same layout.
+    #[cfg(all(target_arch = "x86", target_env = "msvc"))]
+    unsafe extern "fastcall" fn trace(this: *mut c_void, _edx: usize, trc: *mut JSTracer) {
+        let this = this as *const Self;
+    let this = this.as_ref().unwrap();
+        Self::do_trace(this, trc);
+    }
+
+    #[cfg(not(all(target_arch = "x86", target_env = "msvc")))]
     unsafe extern "C" fn trace(this: *mut c_void, trc: *mut JSTracer) {
         let this = this as *const Self;
         let this = this.as_ref().unwrap();
